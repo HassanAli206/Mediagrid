@@ -1,0 +1,15 @@
+{
+  "name": "mediagrid-console",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "build": "node node_modules/vite/bin/vite.js build"
+  },
+  "dependencies": {
+    "react": "19.2.4",
+    "react-dom": "19.2.4"
+  },
+  "devDependencies": {
+    "vite": "6.4.6"
+  }
+}

@@ -1,0 +1,10 @@
+**
+!Dockerfile
+!requirements*.txt
+!backend/
+!backend/*.py
+!frontend/
+!frontend/package*.json
+!frontend/index.html
+!frontend/src.jsx
+!frontend/style.css

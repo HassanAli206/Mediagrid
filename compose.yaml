@@ -1,0 +1,70 @@
+name: mediagrid
+x-app: &app
+  image: mediagrid-app:local
+  environment: &services
+    MEDIAGRID_DB: postgres
+    PGHOST: postgres
+    PGDATABASE: mediagrid
+    PGUSER: mediagrid
+    PGPASSWORD: ${MEDIAGRID_DB_PASSWORD:?Run init-env first}
+    MEDIAGRID_S3: http://minio:9000
+    AWS_ACCESS_KEY_ID: mediagrid
+    AWS_SECRET_ACCESS_KEY: ${MEDIAGRID_STORAGE_PASSWORD:?Run init-env first}
+    AWS_DEFAULT_REGION: us-east-1
+  restart: unless-stopped
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: mediagrid
+      POSTGRES_USER: mediagrid
+      POSTGRES_PASSWORD: ${MEDIAGRID_DB_PASSWORD:?Run init-env first}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "mediagrid"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+  minio:
+    image: minio/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e
+    restart: unless-stopped
+    command: server /data
+    environment:
+      MINIO_ROOT_USER: mediagrid
+      MINIO_ROOT_PASSWORD: ${MEDIAGRID_STORAGE_PASSWORD:?Run init-env first}
+    volumes:
+      - objects:/data
+  api:
+    <<: *app
+    build: .
+    environment:
+      <<: *services
+      MEDIAGRID_TOKEN: ${MEDIAGRID_TOKEN:?Run init-env first}
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/openapi.json', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+  worker:
+    <<: *app
+    environment:
+      <<: *services
+      MEDIAGRID_LEASE_SECONDS: ${MEDIAGRID_LEASE_SECONDS:-30}
+    cpus: ${MEDIAGRID_WORKER_CPUS:-2}
+    pull_policy: never
+    command: python -m backend.worker
+    depends_on:
+      api:
+        condition: service_healthy
+volumes:
+  pgdata:
+  objects:

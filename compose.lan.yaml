@@ -1,0 +1,8 @@
+# Coordinator override for a trusted private worker network.
+services:
+  postgres:
+    ports:
+      - "${MEDIAGRID_LAN_IP:?Set the coordinator private interface address}:15433:5432"
+  minio:
+    ports:
+      - "${MEDIAGRID_LAN_IP:?Set the coordinator private interface address}:9000:9000"
