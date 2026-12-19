@@ -1,13 +1,17 @@
 import os
+import asyncio
+import json
 import secrets
 from contextlib import asynccontextmanager
 from uuid import UUID, uuid4
 from pathlib import Path
 from fastapi.staticfiles import StaticFiles
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, StreamingResponse
 from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from . import storage
@@ -90,6 +94,42 @@ def workers():
     from .scheduler import fleet
     with database() as db:
         return fleet(db)
+
+
+@app.get("/api/v1/analytics")
+def analytics():
+    if not postgres():
+        return []
+    with database() as db:
+        return db.execute("""SELECT COALESCE(scheduler_policy,'round-robin') AS policy,
+            count(*) AS jobs, avg(extract(epoch FROM (finished_at - (created_at::timestamp AT TIME ZONE 'UTC')))) AS average_seconds,
+            min(extract(epoch FROM (finished_at - (created_at::timestamp AT TIME ZONE 'UTC')))) AS fastest_seconds
+            FROM jobs WHERE status='COMPLETED' AND finished_at IS NOT NULL
+            GROUP BY COALESCE(scheduler_policy,'round-robin') ORDER BY policy""").fetchall()
+
+
+@app.get(PREFIX + "/{job_id}/events")
+async def job_events(job_id: UUID, request: Request):
+    # Resolve authorization and unknown IDs before sending streaming headers.
+    await run_in_threadpool(detail, job_id)
+
+    async def stream():
+        previous = None
+        heartbeat = 0
+        while not await request.is_disconnected():
+            snapshot = json.dumps(jsonable_encoder(await run_in_threadpool(detail, job_id)), separators=(",", ":"))
+            if snapshot != previous:
+                yield f"event: snapshot\ndata: {snapshot}\n\n"
+                previous = snapshot
+                heartbeat = 0
+            elif heartbeat >= 15:
+                yield ": keepalive\n\n"
+                heartbeat = 0
+            heartbeat += 1
+            await asyncio.sleep(1)
+
+    return StreamingResponse(stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 @app.get(PREFIX + "/{job_id}/download")

@@ -15,6 +15,7 @@ ONLINE = "heartbeat > clock_timestamp() - interval '20 seconds'"
 LEASE_SECONDS = max(6, int(os.environ.get("MEDIAGRID_LEASE_SECONDS", "30")))
 # One processing slot per process. A restarted worker cannot renew its predecessor's token.
 active_attempt = None
+active_stage = None
 
 
 def fleet(db):
@@ -69,10 +70,15 @@ def heartbeat(stop, ready):
         try:
             with database() as db:
                 token = active_attempt
+                stage_token = active_stage
                 if token is not None:
                     execute(db, """UPDATE assignments SET lease_until=clock_timestamp()+make_interval(secs=>?)
                         WHERE attempt_id=? AND worker=? AND outcome='RUNNING'
                         AND lease_until>clock_timestamp()""", LEASE_SECONDS, token, WORKER)
+                if stage_token is not None:
+                    execute(db, """UPDATE jobs SET stage_lease_until=clock_timestamp()+make_interval(secs=>?)
+                        WHERE stage_token=? AND stage_worker=? AND status IN ('PREPARING','FINALIZING')
+                        AND stage_lease_until>clock_timestamp()""", LEASE_SECONDS, stage_token, WORKER)
                 execute(db, """INSERT INTO workers(id,cores,cpu,memory_total,memory_free,heartbeat)
                     VALUES(?,?,?,?,?,now()) ON CONFLICT(id) DO UPDATE SET cores=excluded.cores,
                     cpu=excluded.cpu,memory_total=excluded.memory_total,memory_free=excluded.memory_free,

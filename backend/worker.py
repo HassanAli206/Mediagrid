@@ -19,7 +19,7 @@ def run(program, *args, timeout):
 
 def probe(path):
     metadata = json.loads(run("ffprobe", "-protocol_whitelist", "file",
-                              "-f", "mov", "-show_format", "-show_streams",
+                              "-show_format", "-show_streams",
                               "-of", "json", str(path), timeout=30))
     streams = metadata["streams"]
     video = next((s for s in streams if s["codec_type"] == "video"
@@ -28,6 +28,12 @@ def probe(path):
     if not video or not math.isfinite(duration) or duration <= 0:
         raise ValueError("Expected an MP4 containing a timed video stream")
     audio = next((s for s in streams if s["codec_type"] == "audio"), None)
+    format_name = metadata["format"].get("format_name", "")
+    if "mov" not in format_name.split(",") and "matroska" not in format_name.split(","):
+        raise ValueError("Supported containers are MP4, MOV and MKV")
+    if "matroska" in format_name.split(",") and (
+            video.get("codec_name") != "h264" or (audio and audio.get("codec_name") != "aac")):
+        raise ValueError("MKV requires H.264 video and optional AAC audio")
     return video, audio, duration
 
 
@@ -43,7 +49,7 @@ def process(job, folder, session, report_stages=True):
     scale = f"min(ih,{limit})" if limit else "ih"
     if report_stages:
         stage(job["id"], "PROCESSING", session=session)
-    run("ffmpeg", "-nostdin", "-y", "-protocol_whitelist", "file", "-f", "mov",
+    run("ffmpeg", "-nostdin", "-y", "-protocol_whitelist", "file",
         "-i", str(source), "-map", f"0:{video['index']}", "-map", "0:a:0?",
         "-vf", f"scale=-2:'max(2,trunc(({scale})/2)*2)'",
         "-c:v", "libx264", "-crf", "25" if job["preset"] == "compress-1080p" else "23",

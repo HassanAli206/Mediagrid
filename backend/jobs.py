@@ -47,6 +47,9 @@ def initialize():
                 worker TEXT, output_key TEXT, started_at TIMESTAMPTZ, finished_at TIMESTAMPTZ,
                 PRIMARY KEY(job_id,idx))""")
             db.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS scheduler_policy TEXT")
+            db.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS finished_at TIMESTAMPTZ")
+            db.execute("""ALTER TABLE jobs ADD COLUMN IF NOT EXISTS stage_token UUID,
+                ADD COLUMN IF NOT EXISTS stage_worker TEXT, ADD COLUMN IF NOT EXISTS stage_lease_until TIMESTAMPTZ""")
             db.execute("""CREATE TABLE IF NOT EXISTS workers (
                 id TEXT PRIMARY KEY, cores REAL NOT NULL, cpu REAL NOT NULL, memory_total BIGINT NOT NULL,
                 memory_free BIGINT NOT NULL, heartbeat TIMESTAMPTZ NOT NULL, activity TEXT,

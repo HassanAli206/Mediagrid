@@ -29,6 +29,7 @@ const stamp = (value) =>
 
 function App() {
   const [fleet, setFleet] = useState([]);
+  const [analytics, setAnalytics] = useState([]);
   const [policy, setPolicy] = useState("round-robin");
   const [token, setToken] = useState(sessionStorage.getItem("mg-token") || "");
   const [key, setKey] = useState("");
@@ -66,12 +67,12 @@ function App() {
       try {
         const list = await (await call(api)).json();
         const nodes = await (await call("/api/v1/workers")).json();
+        const stats = await (await call("/api/v1/analytics")).json();
         const id = selected || list[0]?.id;
-        const detail = id ? await (await call(api + "/" + id)).json() : null;
         if (alive) {
           setJobs(list);
           setFleet(nodes);
-          setJob(detail);
+          setAnalytics(stats);
           setSync("Connected");
           if (!selected && id) select(id);
         }
@@ -85,6 +86,34 @@ function App() {
       alive = false;
       clearTimeout(timer);
     };
+  }, [token, selected]);
+  useEffect(() => {
+    if (!token || !selected) return;
+    const controller = new AbortController();
+    let retry;
+    async function listen() {
+      try {
+        const response = await call(api + "/" + selected + "/events", { signal: controller.signal });
+        const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+        let buffer = "";
+        while (!controller.signal.aborted) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += value;
+          const messages = buffer.split("\n\n");
+          buffer = messages.pop();
+          for (const message of messages) {
+            const data = message.split("\n").find((line) => line.startsWith("data: "));
+            if (data) setJob(JSON.parse(data.slice(6)));
+          }
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) setSync("Reconnecting");
+      }
+      if (!controller.signal.aborted) retry = setTimeout(listen, 2000);
+    }
+    listen();
+    return () => { controller.abort(); clearTimeout(retry); };
   }, [token, selected]);
   useEffect(() => {
     setPreview("");
@@ -242,12 +271,20 @@ function App() {
                 {w.online && w.activity && <p>{w.activity}</p>}
               </article>)}</div>{!fleet.length && <p>Waiting for worker registration.</p>}
             </details></section>
+            <section><div className="sectionhead"><h2>Recorded job durations</h2></div>
+              {analytics.length ? <div className="fleet">{analytics.map(stat => <article key={stat.policy}>
+                <strong>{stat.policy === "round-robin" ? "Round-robin" : "Resource-aware"}</strong>
+                <p>{Number(stat.average_seconds).toFixed(1)} s average · {stat.jobs} completed {stat.jobs === 1 ? "job" : "jobs"}</p>
+                <small>Fastest {Number(stat.fastest_seconds).toFixed(1)} s</small>
+              </article>)}</div> : <p>Durations appear after a new job completes.</p>}
+              <small>Jobs can differ in input and hardware. Use matched trials for comparisons.</small>
+            </section>
             <div className="columns">
               <div>
                 <section>
                   <div className="sectionhead">
                     <h2>New processing job</h2>
-                    <span className="tag">MP4</span>
+                    <span className="tag">MP4 · MOV · MKV</span>
                   </div>
                   <label
                     className="picker"
@@ -260,7 +297,7 @@ function App() {
                     <input
                       ref={pick}
                       type="file"
-                      accept="video/mp4,.mp4"
+                      accept="video/mp4,video/quicktime,video/x-matroska,.mp4,.mov,.mkv"
                       onChange={(e) => setFile(e.target.files[0] || null)}
                     />
                     <b aria-hidden="true">↑</b>
@@ -270,7 +307,7 @@ function App() {
                     <span>
                       {file
                         ? (file.size / 1048576).toFixed(1) + " MiB"
-                        : "MP4 video · up to 512 MiB"}
+                        : "MP4, MOV or H.264/AAC MKV · up to 512 MiB"}
                     </span>
                   </label>
                   <label>

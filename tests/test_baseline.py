@@ -63,3 +63,22 @@ class BaselineTest(unittest.TestCase):
         self.assertTrue(process_next())
         self.assertEqual(self.client.get("/api/v1/jobs/" + invalid).json()["status"], "FAILED")
         self.assertFalse(process_next())
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires FFmpeg tools")
+    def test_mov_and_mkv_inputs_and_no_audio(self):
+        for extension in ("mov", "mkv"):
+            with self.subTest(container=extension):
+                fixture = self.folder / ("source." + extension)
+                subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                                "testsrc2=s=320x240:r=30000/1001", "-t", "1",
+                                "-c:v", "libx264", "-pix_fmt", "yuv420p", str(fixture)], check=True)
+                job = self.submit(fixture.read_bytes()).json()["job_id"]
+                self.assertTrue(process_next())
+                state = self.client.get("/api/v1/jobs/" + job).json()
+                self.assertEqual(state["status"], "COMPLETED", state.get("error"))
+                result = self.folder / ("result-" + extension + ".mp4")
+                result.write_bytes(self.client.get("/api/v1/jobs/" + job + "/download").content)
+                video, audio, duration = probe(result)
+                self.assertEqual(video["codec_name"], "h264")
+                self.assertIsNone(audio)
+                self.assertAlmostEqual(duration, 1, delta=.5)

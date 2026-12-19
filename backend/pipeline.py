@@ -1,7 +1,6 @@
 """PostgreSQL coordinates preparation, independent segment claims and publication."""
 import os
 import subprocess
-from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
@@ -23,22 +22,12 @@ def upload(job_id, name, path):
     return key
 
 
-@contextmanager
-def ownership(db, name):
-    held = execute(db, "SELECT pg_try_advisory_lock(hashtextextended(?,0)) AS held", name).fetchone()["held"]
-    try:
-        yield held
-    finally:
-        if held:
-            execute(db, "SELECT pg_advisory_unlock(hashtextextended(?,0))", name)
-
-
 def prepare(db, job, folder):
     source = folder / "source.mp4"
     download(storage.key(job["id"], "source.mp4"), source)
     video, _, _ = probe(source)
     target = max(1, int(os.getenv("MEDIAGRID_SEGMENT_SECONDS", "30")))
-    run("ffmpeg", "-nostdin", "-protocol_whitelist", "file", "-f", "mov", "-i", str(source),
+    run("ffmpeg", "-nostdin", "-protocol_whitelist", "file", "-i", str(source),
         "-map", f"0:{video['index']}", "-c:v", "copy", "-f", "segment", "-segment_time",
         str(target), "-reset_timestamps", "1", str(folder / "part-%08d.mp4"), timeout=1800)
     parts = sorted(folder.glob("part-*.mp4"))
@@ -46,9 +35,13 @@ def prepare(db, job, folder):
         raise ValueError("Partitioning produced no video segments")
     keys = [upload(job["id"], part.name, part) for part in parts]
     with db.transaction():
+        accepted = execute(db, """UPDATE jobs SET status='PROCESSING',stage_token=NULL,
+            stage_worker=NULL,stage_lease_until=NULL WHERE id=? AND status='PREPARING' AND stage_token=?
+            AND stage_lease_until>clock_timestamp() RETURNING id""", job["id"], job["stage_token"]).fetchone()
+        if not accepted:
+            return
         for index, key in enumerate(keys):
             execute(db, "INSERT INTO segments(job_id,idx,input_key) VALUES(?,?,?)", job["id"], index, key)
-        execute(db, "UPDATE jobs SET status='PROCESSING' WHERE id=?", job["id"])
 
 
 def merge(db, job, folder):
@@ -66,7 +59,7 @@ def merge(db, job, folder):
     result = folder / "result.mp4"
     # Encode the original audio once, avoiding AAC priming at every segment boundary.
     run("ffmpeg", "-nostdin", "-protocol_whitelist", "file", "-f", "concat", "-safe", "1",
-        "-i", str(manifest), "-protocol_whitelist", "file", "-f", "mov", "-i", str(source),
+        "-i", str(manifest), "-protocol_whitelist", "file", "-i", str(source),
         "-map", "0:v:0", "-map", "1:a:0?", "-c:v", "copy", "-c:a", "aac",
         "-movflags", "+faststart", str(result), timeout=7200)
     video, sound, length = probe(result)
@@ -81,7 +74,12 @@ def merge(db, job, folder):
         raise ValueError("Merged stream, frame count or duration differs from the source")
     run("ffmpeg", "-nostdin", "-xerror", "-i", str(result), "-f", "null", "-", timeout=7200)
     key = upload(job["id"], "result.mp4", result)
-    execute(db, "UPDATE jobs SET status='COMPLETED',output_key=?,error=NULL WHERE id=?", key, job["id"])
+    accepted = execute(db, """UPDATE jobs SET status='COMPLETED',output_key=?,error=NULL,
+        finished_at=clock_timestamp(),stage_token=NULL,stage_worker=NULL,stage_lease_until=NULL
+        WHERE id=? AND status='FINALIZING' AND stage_token=? AND stage_lease_until>clock_timestamp()
+        RETURNING id""", key, job["id"], job["stage_token"]).fetchone()
+    if not accepted:
+        storage.client().delete_object(Bucket=storage.BUCKET, Key=key)
 
 
 def work_segment(db):
@@ -116,34 +114,47 @@ def work_segment(db):
 
 def work_stage(db):
     eligible = """j.status IN ('SUBMITTED','PREPARING','PROCESSING','FINALIZING') AND NOT EXISTS
-        (SELECT 1 FROM segments s WHERE s.job_id=j.id AND s.status <> 'SUCCEEDED')"""
+        (SELECT 1 FROM segments s WHERE s.job_id=j.id AND s.status <> 'SUCCEEDED')
+        AND (j.stage_token IS NULL OR j.stage_lease_until<=clock_timestamp())"""
     candidates = db.execute(f"SELECT id FROM jobs j WHERE {eligible} ORDER BY created_at,id")
     for item in candidates:
         jid = item["id"]
-        with ownership(db, jid) as held:
-            if not held:
-                continue
+        token = uuid4()
+        with db.transaction():
             job = execute(db, f"""SELECT j.*,EXISTS(SELECT 1 FROM segments WHERE job_id=j.id) AS ready
-                FROM jobs j WHERE j.id=? AND {eligible}""", jid).fetchone()
+                FROM jobs j WHERE j.id=? AND {eligible} FOR UPDATE OF j""", jid).fetchone()
             if not job:
                 continue
             status, counter, operation = (("FINALIZING", "merge_attempts", merge) if job["ready"]
                                           else ("PREPARING", "prep_attempts", prepare))
-            execute(db, f"UPDATE jobs SET status=?,{counter}={counter}+1 WHERE id=?", status, jid)
+            if job[counter] >= 3:
+                execute(db, "UPDATE jobs SET status='FAILED',error=? WHERE id=?",
+                        f"{status.title()} exceeded its attempt limit", jid)
+                continue
+            execute(db, f"""UPDATE jobs SET status=?,{counter}={counter}+1,stage_token=?,stage_worker=?,
+                stage_lease_until=clock_timestamp()+make_interval(secs=>?) WHERE id=?""",
+                status, token, scheduler.WORKER, scheduler.LEASE_SECONDS, jid)
             execute(db, "UPDATE workers SET activity=? WHERE id=?", status.title(), scheduler.WORKER)
-            try:
-                if job[counter] >= 3:
-                    raise ValueError(f"{status.title()} exceeded its attempt limit")
-                with TemporaryDirectory() as tmp:
-                    operation(db, job, Path(tmp))
-            except (ValueError, OSError, subprocess.SubprocessError, BotoCoreError, ClientError) as exc:
-                print(f"{jid} {status}: {exc}", flush=True)
-                if isinstance(exc, (ValueError, subprocess.CalledProcessError)) or job[counter] >= 2:
-                    message = str(exc) if isinstance(exc, ValueError) else f"{status.title()} failed. Check that the input is a supported MP4."
-                    execute(db, "UPDATE jobs SET status='FAILED',error=? WHERE id=?", message, jid)
-            finally:
-                execute(db, "UPDATE workers SET activity=NULL WHERE id=?", scheduler.WORKER)
-            return True
+        job["stage_token"] = token
+        scheduler.active_stage = token
+        try:
+            with TemporaryDirectory() as tmp:
+                operation(db, job, Path(tmp))
+        except (ValueError, OSError, subprocess.SubprocessError, BotoCoreError, ClientError) as exc:
+            print(f"{jid} {status}: {exc}", flush=True)
+            terminal = isinstance(exc, (ValueError, subprocess.CalledProcessError)) or job[counter] >= 2
+            if terminal:
+                message = str(exc) if isinstance(exc, ValueError) else f"{status.title()} failed. Check that the input is supported."
+                execute(db, """UPDATE jobs SET status='FAILED',error=?,stage_token=NULL,stage_worker=NULL,
+                    stage_lease_until=NULL WHERE id=? AND stage_token=? AND stage_lease_until>clock_timestamp()""",
+                    message, jid, token)
+            else:
+                execute(db, """UPDATE jobs SET stage_token=NULL,stage_worker=NULL,stage_lease_until=NULL
+                    WHERE id=? AND stage_token=? AND stage_lease_until>clock_timestamp()""", jid, token)
+        finally:
+            scheduler.active_stage = None
+            execute(db, "UPDATE workers SET activity=NULL WHERE id=?", scheduler.WORKER)
+        return True
     return False
 
 

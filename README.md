@@ -1,6 +1,6 @@
 # MediaGrid
 
-The Docker stack splits an uploaded MP4 at available keyframes, transcodes the video segments on independent CPU workers and merges accepted outputs in index order. The finalizer encodes the original audio once and checks the result before publication. The React console displays real PostgreSQL job and segment snapshots once per second.
+The Docker stack splits uploaded MP4, MOV and H.264/AAC MKV video at available keyframes, transcodes the video segments on independent CPU workers and merges accepted outputs in index order. The finalizer encodes the original audio once and checks the result before publication. The React console receives job snapshots over a server-sent event stream.
 
 ## Run the Docker development stack
 
@@ -22,6 +22,8 @@ Choose **Round-robin** or **Resource-aware** before uploading or running the sam
 Expand any entry in **Assignment history** to inspect the decision-time telemetry and the attempt outcome. Segment leases default to 30 seconds and renew with worker heartbeats. Set `MEDIAGRID_LEASE_SECONDS` consistently on all workers to change the duration (minimum six seconds). Once a deadline passes, another worker can retry the segment. Assignment history shows the expired attempt, its replacement and the time a late result was rejected. Jobs created before this feature retain their existing segment summaries.
 
 Run `python scripts/compare_policies.py` from the project directory with both Docker workers running to compare the same sample and preset sequentially. The script places a bounded single-core load in worker 1, prints the elapsed time and assignments, and removes the load. Times include upload, queueing, processing, merge and polling. Run on an otherwise idle cluster and repeat trials before drawing performance conclusions.
+
+For a one-worker versus two-worker comparison on the coordinator and one remote machine, run `python scripts/benchmark.py --repetitions 3` from the coordinator. It stops the local worker for the single remote-worker baseline, restarts it for two-worker runs, then compares both policies while loading the local worker. It saves individual timings, worker snapshots, segment assignments and retry histories in an ignored `.mediagrid/benchmark-*.json` file. Use `--video path/to/lecture.mp4` and `--preset resize-720p` to benchmark another lecture. Elapsed time includes upload, preparation, processing, merging and polling. The single-worker baseline uses the remote machine, and loaded-policy comparisons alternate the two policies. Start with exactly two idle workers and no active jobs.
 
 In one local comparison with two two-core workers, round-robin finished in 29.62 s and resource-aware in 28.97 s. Round-robin sent segment 1 to the loaded worker. Resource-aware sent segment 1 to the other worker. Both runs used the loaded worker for one of the three segments. The sample size was one job per policy.
 
