@@ -112,11 +112,31 @@ def analytics():
 async def job_events(job_id: UUID, request: Request):
     # Resolve authorization and unknown IDs before sending streaming headers.
     await run_in_threadpool(detail, job_id)
+    last_id = request.headers.get("last-event-id")
+    if last_id and (not last_id.isdecimal() or int(last_id) > 2**63-1):
+        raise HTTPException(400, "Invalid event ID")
+
+    def events_after(cursor):
+        with database() as db:
+            return execute(db, """SELECT event_id,type,payload,created_at FROM job_events
+                WHERE job_id=? AND event_id>? ORDER BY event_id LIMIT 100""", str(job_id), cursor).fetchall()
+
+    def latest():
+        with database() as db:
+            return execute(db, "SELECT COALESCE(max(event_id),0) AS value FROM job_events WHERE job_id=?",
+                           str(job_id)).fetchone()["value"]
 
     async def stream():
         previous = None
         heartbeat = 0
+        cursor = int(last_id) if last_id else (await run_in_threadpool(latest) if postgres() else 0)
         while not await request.is_disconnected():
+            if postgres():
+                events = await run_in_threadpool(events_after, cursor)
+                for event in events:
+                    cursor = event["event_id"]
+                    payload = json.dumps(jsonable_encoder(event), separators=(",", ":"))
+                    yield f"id: {cursor}\nevent: transition\ndata: {payload}\n\n"
             snapshot = json.dumps(jsonable_encoder(await run_in_threadpool(detail, job_id)), separators=(",", ":"))
             if snapshot != previous:
                 yield f"event: snapshot\ndata: {snapshot}\n\n"
@@ -147,6 +167,9 @@ def download(job_id: UUID):
     return FileResponse(root() / str(job_id) / "output.mp4", media_type="video/mp4",
                         filename=f"mediagrid-{job_id}.mp4")
 
+
+from .agent_api import app as agent_app
+app.mount("/api/v1/agent", agent_app)
 
 frontend = Path(__file__).resolve().parents[1] / "frontend" / "dist"
 if frontend.is_dir():

@@ -3,18 +3,9 @@ services:
   worker:
     build: .
     image: mediagrid-app:local
-    command: python -m backend.worker
+    command: python -m backend.remote_worker
     cpus: ${MEDIAGRID_WORKER_CPUS:-2}
     restart: unless-stopped
     environment:
-      MEDIAGRID_DB: postgres
-      PGHOST: ${MEDIAGRID_LAN_IP:?Set the coordinator private interface address}
-      PGPORT: 15433
-      PGDATABASE: mediagrid
-      PGUSER: mediagrid
-      PGPASSWORD: ${MEDIAGRID_DB_PASSWORD:?Supply the coordinator database credential}
-      MEDIAGRID_S3: http://${MEDIAGRID_LAN_IP}:9000
-      AWS_ACCESS_KEY_ID: mediagrid
-      AWS_SECRET_ACCESS_KEY: ${MEDIAGRID_STORAGE_PASSWORD:?Supply the coordinator storage credential}
-      AWS_DEFAULT_REGION: us-east-1
-      MEDIAGRID_LEASE_SECONDS: ${MEDIAGRID_LEASE_SECONDS:-30}
+      MEDIAGRID_COORDINATOR_URL: http://${MEDIAGRID_LAN_IP:?Set the coordinator private interface address}:18001
+      MEDIAGRID_WORKER_TOKEN: ${MEDIAGRID_WORKER_TOKEN:?Supply the coordinator worker credential}

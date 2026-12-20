@@ -91,9 +91,12 @@ function App() {
     if (!token || !selected) return;
     const controller = new AbortController();
     let retry;
+    let lastEventId = "";
     async function listen() {
       try {
-        const response = await call(api + "/" + selected + "/events", { signal: controller.signal });
+        const response = await call(api + "/" + selected + "/events", {
+          signal: controller.signal, headers: lastEventId ? { "Last-Event-ID": lastEventId } : {},
+        });
         const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
         let buffer = "";
         while (!controller.signal.aborted) {
@@ -103,8 +106,10 @@ function App() {
           const messages = buffer.split("\n\n");
           buffer = messages.pop();
           for (const message of messages) {
+            const id = message.split("\n").find((line) => line.startsWith("id: "));
+            if (id) lastEventId = id.slice(4);
             const data = message.split("\n").find((line) => line.startsWith("data: "));
-            if (data) setJob(JSON.parse(data.slice(6)));
+            if (data && message.includes("event: snapshot")) setJob(JSON.parse(data.slice(6)));
           }
         }
       } catch (error) {

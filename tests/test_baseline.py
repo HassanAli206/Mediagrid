@@ -82,3 +82,16 @@ class BaselineTest(unittest.TestCase):
                 self.assertEqual(video["codec_name"], "h264")
                 self.assertIsNone(audio)
                 self.assertAlmostEqual(duration, 1, delta=.5)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires FFmpeg tools")
+    def test_unsupported_mkv_codec_is_rejected(self):
+        fixture = self.folder / "unsupported.mkv"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                        "testsrc2=s=320x240:r=24", "-t", "1", "-c:v", "mpeg4",
+                        str(fixture)], check=True)
+        job = self.submit(fixture.read_bytes()).json()["job_id"]
+        self.assertTrue(process_next())
+        state = self.client.get("/api/v1/jobs/" + job).json()
+        self.assertEqual(state["status"], "FAILED")
+        self.assertIn("MKV requires", state["error"])
+        self.assertEqual(self.client.get("/api/v1/jobs/" + job + "/download").status_code, 409)

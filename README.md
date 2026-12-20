@@ -41,7 +41,11 @@ With two idle local workers, run `python tests/compose_freeze.py` in the project
 
 ## Run one worker on a second machine
 
-Use the same project revision on both machines and a trusted private LAN or VPN. The remote worker uses the coordinator's PostgreSQL and MinIO services directly. Restrict inbound TCP 15433 and 9000 to the worker host. Supply the same database and storage passwords on the worker through its local environment; the API token is needed only on the coordinator.
+Use the same project revision on both machines and a trusted private LAN or VPN. Remote workers connect to the coordinator API on TCP 18001 using the worker credential. Run `python scripts/init_env.py` on the coordinator to generate a worker token in its existing `.env`. Copy `MEDIAGRID_WORKER_TOKEN` and `MEDIAGRID_LAN_IP` to the remote worker's `.env`. Keep the database, storage and dashboard credentials on the coordinator. Worker traffic uses HTTP, so use an encrypted private VPN when traversing untrusted networks.
+
+The worker token is shared across the worker fleet and grants worker operations. Limit access to that token to trusted worker operators. The coordinator controls assignment, streams the input for an active attempt, validates uploaded media, and accepts output only while the attempt lease remains valid. Preparation and finalization run on the coordinator host.
+
+Job stage, segment and attempt changes are recorded transactionally in PostgreSQL. The job event stream accepts `Last-Event-ID` for replay, and also sends a current snapshot after connecting. The standalone SQLite mode uses snapshots without durable event replay.
 
 1. Set `MEDIAGRID_LAN_IP` on both machines to the coordinator's reachable private IPv4 address. On the coordinator, once current jobs finish, run `docker compose -f compose.yaml -f compose.lan.yaml up -d --build --scale worker=1`.
 2. From the project directory on the second machine, run `docker compose -f compose.worker.yaml up -d --build`.

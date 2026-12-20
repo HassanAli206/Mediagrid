@@ -42,6 +42,7 @@ services:
     environment:
       <<: *services
       MEDIAGRID_TOKEN: ${MEDIAGRID_TOKEN:?Run init-env first}
+      MEDIAGRID_WORKER_TOKEN: ${MEDIAGRID_WORKER_TOKEN:?Run init-env first}
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:

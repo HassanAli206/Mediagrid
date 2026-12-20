@@ -97,7 +97,7 @@ def start_reporting(db):
     return stop
 
 
-def claim(db, jid, idx):
+def claim(db, jid, idx, worker_id=WORKER):
     # Serialize selection and lock the segment only for this short transaction.
     with db.transaction():
         db.execute("SELECT pg_advisory_xact_lock(21344, 711)")
@@ -128,34 +128,34 @@ def claim(db, jid, idx):
             return None
         cursor = db.execute("SELECT id FROM workers WHERE last_assigned IS NOT NULL ORDER BY last_assigned DESC LIMIT 1").fetchone()
         winner, candidates = choose(workers, task["policy"], cursor["id"] if cursor else None)
-        if winner["worker"] != WORKER:
+        if winner["worker"] != worker_id:
             return None
         reason = (f"Highest resource score {winner['score']:.3f}" if task["policy"]=="resource-aware"
                   else "Next eligible worker in rotation")
         reason += f" among {len(workers)} eligible"
         attempt = task["attempts"]+1
         token = uuid4()
-        execute(db,"UPDATE workers SET activity=?,active_attempt=?,last_assigned=clock_timestamp() WHERE id=?",f"Segment {idx+1} · {jid[:8]}",token,WORKER)
-        execute(db,"UPDATE segments SET status='RUNNING',attempts=?,worker=?,started_at=now() WHERE job_id=? AND idx=?",attempt,WORKER,jid,idx)
+        execute(db,"UPDATE workers SET activity=?,active_attempt=?,last_assigned=clock_timestamp() WHERE id=?",f"Segment {idx+1} · {jid[:8]}",token,worker_id)
+        execute(db,"UPDATE segments SET status='RUNNING',attempts=?,worker=?,started_at=now() WHERE job_id=? AND idx=?",attempt,worker_id,jid,idx)
         execute(db,"""INSERT INTO assignments(job_id,idx,attempt,worker,policy,reason,candidates,attempt_id,lease_until)
             VALUES(?,?,?,?,?,?,?::jsonb,?,clock_timestamp()+make_interval(secs=>?))""",
-            jid,idx,attempt,WORKER,task["policy"],reason,json.dumps(candidates),token,LEASE_SECONDS)
+            jid,idx,attempt,worker_id,task["policy"],reason,json.dumps(candidates),token,LEASE_SECONDS)
         task["attempts"] = attempt
         task["attempt_id"] = token
         return task
 
 
-def finish(db, task, output_key):
+def finish(db, task, output_key, worker_id=WORKER):
     jid, idx, attempt = task["job_id"], task["idx"], task["attempts"]
     token = task["attempt_id"]
     with db.transaction():
         current = execute(db, """SELECT s.attempts FROM segments s JOIN jobs j ON j.id=s.job_id
             WHERE s.job_id=? AND s.idx=? AND s.status='RUNNING' AND s.worker=? AND j.status='PROCESSING'
-            FOR UPDATE OF s""", jid, idx, WORKER).fetchone()
+            FOR UPDATE OF s""", jid, idx, worker_id).fetchone()
         outcome = "SUCCEEDED" if output_key else "FAILED"
         accepted = current and current["attempts"] == attempt and execute(db, """UPDATE assignments
             SET outcome=?,ended_at=clock_timestamp() WHERE attempt_id=? AND worker=? AND outcome='RUNNING'
-            AND lease_until>clock_timestamp() RETURNING attempt_id""", outcome, token, WORKER).fetchone()
+            AND lease_until>clock_timestamp() RETURNING attempt_id""", outcome, token, worker_id).fetchone()
         if accepted:
             status = "QUEUED" if not output_key and attempt < 3 else outcome
             execute(db, """UPDATE segments SET status=?,output_key=?,finished_at=CASE WHEN ?='QUEUED'
@@ -166,5 +166,5 @@ def finish(db, task, output_key):
         else:
             execute(db, """UPDATE assignments SET rejected_at=COALESCE(rejected_at,clock_timestamp())
                 WHERE attempt_id=? AND outcome IN ('RUNNING','EXPIRED')""", token)
-        execute(db, "UPDATE workers SET activity=NULL,active_attempt=NULL WHERE id=? AND active_attempt=?", WORKER, token)
+        execute(db, "UPDATE workers SET activity=NULL,active_attempt=NULL WHERE id=? AND active_attempt=?", worker_id, token)
         return bool(accepted)

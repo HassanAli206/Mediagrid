@@ -64,6 +64,40 @@ def initialize():
                 ADD COLUMN IF NOT EXISTS rejected_at TIMESTAMPTZ""")
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS assignment_token ON assignments(attempt_id)")
             db.execute("ALTER TABLE workers ADD COLUMN IF NOT EXISTS active_attempt UUID")
+            db.execute("""CREATE TABLE IF NOT EXISTS job_events (
+                event_id BIGSERIAL PRIMARY KEY, job_id TEXT NOT NULL, type TEXT NOT NULL,
+                payload JSONB NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp())""")
+            db.execute("CREATE INDEX IF NOT EXISTS job_events_job_id_event_id ON job_events(job_id,event_id)")
+            db.execute("""CREATE OR REPLACE FUNCTION mediagrid_record_event() RETURNS trigger AS $$
+                DECLARE jid TEXT; event_type TEXT; info JSONB;
+                BEGIN
+                  IF TG_TABLE_NAME='jobs' THEN
+                    IF TG_OP='UPDATE' AND NEW.status IS NOT DISTINCT FROM OLD.status THEN RETURN NEW; END IF;
+                    jid := NEW.id;
+                    event_type := 'job.stage_changed';
+                    info := jsonb_build_object('status', NEW.status);
+                  ELSIF TG_TABLE_NAME='segments' THEN
+                    IF TG_OP='UPDATE' AND NEW.status IS NOT DISTINCT FROM OLD.status THEN RETURN NEW; END IF;
+                    jid := NEW.job_id;
+                    event_type := 'segment.status_changed';
+                    info := jsonb_build_object('index', NEW.idx, 'status', NEW.status, 'attempt', NEW.attempts);
+                  ELSE
+                    IF TG_OP='UPDATE' AND NEW.outcome IS NOT DISTINCT FROM OLD.outcome
+                       AND NEW.rejected_at IS NOT DISTINCT FROM OLD.rejected_at THEN RETURN NEW; END IF;
+                    jid := NEW.job_id;
+                    event_type := 'attempt.changed';
+                    info := jsonb_build_object('index', NEW.idx, 'attempt', NEW.attempt,
+                        'worker', NEW.worker, 'outcome', NEW.outcome, 'rejected_at', NEW.rejected_at);
+                  END IF;
+                  -- Hold until commit so replay IDs reflect commit order.
+                  PERFORM pg_advisory_xact_lock(21344,712);
+                  INSERT INTO job_events(job_id,type,payload) VALUES(jid,event_type,info);
+                  RETURN NEW;
+                END; $$ LANGUAGE plpgsql""")
+            for table in ("jobs", "segments", "assignments"):
+                db.execute(f"DROP TRIGGER IF EXISTS mediagrid_events ON {table}")
+                db.execute(f"""CREATE TRIGGER mediagrid_events AFTER INSERT OR UPDATE ON {table}
+                    FOR EACH ROW EXECUTE FUNCTION mediagrid_record_event()""")
 
 
 def execute(db, statement, *args):
