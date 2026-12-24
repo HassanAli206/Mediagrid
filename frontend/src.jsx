@@ -29,6 +29,7 @@ const stamp = (value) =>
 
 function App() {
   const [fleet, setFleet] = useState([]);
+  const [showOffline, setShowOffline] = useState(false);
   const [analytics, setAnalytics] = useState([]);
   const [policy, setPolicy] = useState("round-robin");
   const [token, setToken] = useState(sessionStorage.getItem("mg-token") || "");
@@ -268,13 +269,16 @@ function App() {
               ))}
             </div>
             <section><details open><summary><strong>Worker fleet</strong> · {fleet.filter(w=>w.online).length} online</summary>
-              <div className="fleet">{fleet.map(w=><article key={w.id}>
+              <button className="secondary" onClick={() => setShowOffline(!showOffline)}>
+                {showOffline ? "Hide offline workers" : "Show offline workers"}
+              </button>
+              <div className="fleet">{fleet.filter(w => showOffline || w.online).map(w=><article key={w.id}>
                 <div className="sectionhead"><code>{w.id}</code><em>{!w.online?"Offline":w.activity?"Busy":"Online"}</em></div>
                 <label>CPU · {Math.round(w.cpu*100)}% of {w.cores} cores<progress value={w.cpu} max="1"/></label>
                 <label>Memory available · {(w.memory_free/2**30).toFixed(2)} / {(w.memory_total/2**30).toFixed(2)} GiB<progress value={w.memory_free} max={w.memory_total}/></label>
                 <small>{w.free_slots}/1 slots free · Last heartbeat {stamp(w.heartbeat)}</small>
                 {w.online && w.activity && <p>{w.activity}</p>}
-              </article>)}</div>{!fleet.length && <p>Waiting for worker registration.</p>}
+              </article>)}</div>{!fleet.some(w => showOffline || w.online) && <p>No workers online.</p>}
             </details></section>
             <section><div className="sectionhead"><h2>Recorded job durations</h2></div>
               {analytics.length ? <div className="fleet">{analytics.map(stat => <article key={stat.policy}>
